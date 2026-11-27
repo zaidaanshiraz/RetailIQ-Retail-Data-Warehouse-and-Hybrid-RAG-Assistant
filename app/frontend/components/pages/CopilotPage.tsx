@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { BarValueChart } from "@/components/charts/BarValueChart";
 import { LineTrendChart } from "@/components/charts/LineTrendChart";
+import { MarkdownAnswer } from "@/components/ai/MarkdownAnswer";
 import { PageHeader } from "@/components/layout/PageHeader";
 import type { CopilotResponse } from "@/lib/rag/copilot";
 
@@ -231,8 +232,8 @@ export function CopilotPage() {
                 </div>
               </div>
 
-              <div className="mt-4 whitespace-pre-wrap text-sm leading-7 text-slate-200">
-                {result.answer}
+              <div className="mt-4">
+                <MarkdownAnswer content={result.answer} />
               </div>
 
               {result.followUps.length > 0 ? (
@@ -391,15 +392,25 @@ export function CopilotPage() {
                   {result.providerUsed}
                 </span>
               </div>
-              <ul className="mt-3 space-y-1.5 font-mono text-[11px] text-slate-300">
-                {(result.failoverTrace ?? []).map((step, i) => (
-                  <li
-                    className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5"
-                    key={`${step}-${i}`}
-                  >
-                    {step}
-                  </li>
-                ))}
+              <ul className="mt-3 space-y-1.5 font-mono text-[11px]">
+                {(result.failoverTrace ?? []).map((step, i) => {
+                  const isOk = step.endsWith("OK");
+                  const isFallback = step.toLowerCase().includes("deterministic");
+                  return (
+                    <li
+                      className={`rounded-lg border px-2.5 py-1.5 ${
+                        isOk
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                          : isFallback
+                            ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                            : "border-slate-800 bg-slate-950/70 text-slate-300"
+                      }`}
+                      key={`${step}-${i}`}
+                    >
+                      {step}
+                    </li>
+                  );
+                })}
               </ul>
             </section>
 

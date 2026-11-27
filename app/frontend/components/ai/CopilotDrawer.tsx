@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useCopilot } from "@/components/ai/CopilotContext";
+import { MarkdownAnswer } from "@/components/ai/MarkdownAnswer";
 import { BarValueChart } from "@/components/charts/BarValueChart";
 import { LineTrendChart } from "@/components/charts/LineTrendChart";
 import type { CopilotResponse } from "@/lib/rag/copilot";
@@ -171,7 +172,11 @@ export function CopilotDrawer() {
                     : "border border-slate-800 bg-slate-900/90 text-slate-200"
                 }`}
               >
-                <div className="whitespace-pre-wrap">{msg.content}</div>
+                {msg.role === "assistant" ? (
+                  <MarkdownAnswer content={msg.content} />
+                ) : (
+                  <div className="whitespace-pre-wrap">{msg.content}</div>
+                )}
 
                 {msg.payload ? (
                   <div className="mt-3 space-y-3 border-t border-slate-800 pt-3">

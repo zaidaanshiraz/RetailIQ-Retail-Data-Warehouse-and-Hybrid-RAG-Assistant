@@ -185,6 +185,33 @@ function buildFallbackSql(question: string): { sql: string; chartSpec: ChartSpec
   };
 }
 
+function formatMetricValue(key: string, val: unknown): string {
+  if (typeof val !== "number" || Number.isNaN(val)) return String(val ?? "");
+  const k = key.toLowerCase();
+  if (k.includes("pct") || k.includes("margin") || k.includes("discount")) {
+    return `${val.toFixed(2)}%`;
+  }
+  if (k.includes("revenue") || k.includes("profit") || k.includes("sales") || k.includes("cost") || k.includes("value")) {
+    const abs = Math.abs(val);
+    const sign = val < 0 ? "-" : "";
+    if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+    return `${sign}$${abs.toLocaleString("en-US", { minimumFractionDigits: abs < 1000 ? 2 : 0, maximumFractionDigits: 2 })}`;
+  }
+  return val.toLocaleString("en-US");
+}
+
+function humanizeColumnName(key: string): string {
+  const map: Record<string, string> = {
+    revenue: "Revenue",
+    profit: "Profit",
+    margin_pct: "Margin",
+    avg_discount_pct: "Avg Discount",
+    orders: "Orders",
+    segment: "Segment",
+  };
+  return map[key] ?? key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 function summarizeDeterministic(
   question: string,
   sqlResult: SafeSqlResult | null,
@@ -192,23 +219,25 @@ function summarizeDeterministic(
 ): string {
   const parts: string[] = [];
   parts.push(
-    `**Warehouse Hybrid Retrieval Summary** for *"${question}"* (Fail-Safe Deterministic Mode — configure Gemini, Groq, OpenRouter, or Ollama in \`.env\` for live AI synthesis):`,
+    `### Warehouse Hybrid Retrieval Summary\nGrounded directly from live PostgreSQL star-schema SQL and pgvector semantic diagnostics for *"${question}"*:`,
   );
 
   if (sqlResult && sqlResult.rows.length > 0) {
-    const topRows = sqlResult.rows.slice(0, 4);
+    const topRows = sqlResult.rows.slice(0, 5);
     const lines = topRows.map((row, idx) => {
-      const entries = Object.entries(row)
-        .map(([k, v]) => `${k}: ${typeof v === "number" ? v.toLocaleString("en-US") : String(v)}`)
+      const label = row.label ?? row.sub_category ?? row.category ?? row.market ?? row.customer_name ?? `Row ${idx + 1}`;
+      const metrics = Object.entries(row)
+        .filter(([k]) => k !== "label")
+        .map(([k, v]) => `${humanizeColumnName(k)}: **${formatMetricValue(k, v)}**`)
         .join(" · ");
-      return `${idx + 1}. ${entries}`;
+      return `${idx + 1}. **${String(label)}** — ${metrics}`;
     });
-    parts.push(`\n**Live SQL Results (${sqlResult.rowCount} rows in ${sqlResult.executionMs}ms):**\n${lines.join("\n")}`);
+    parts.push(`\n### Live SQL Breakdown (${sqlResult.rowCount} rows · ${sqlResult.executionMs}ms)\n${lines.join("\n")}`);
   }
 
   if (docs.length > 0) {
-    const docLines = docs.slice(0, 2).map((d) => `- **${d.title}**: ${d.content}`);
-    parts.push(`\n**Semantic Warehouse Context (pgvector + FTS RRF):**\n${docLines.join("\n")}`);
+    const docLines = docs.slice(0, 2).map((d) => `- **${d.title}:** ${d.content}`);
+    parts.push(`\n### Semantic Warehouse Context (pgvector + FTS RRF)\n${docLines.join("\n")}`);
   }
 
   return parts.join("\n");
@@ -396,6 +425,7 @@ Fix the SQL query so it executes cleanly against the \`marts\` schema. Return ON
   const { docs } = await vectorPromise;
 
   // Stage 3: Grounded Synthesis via Multi-Provider Failover
+  // Skip redundant LLM retry if Stage 1 already exhausted all providers
   let answer = "";
   let followUps: string[] = [
     "Which sub-categories lose money when discounts exceed 20%?",
@@ -403,7 +433,12 @@ Fix the SQL query so it executes cleanly against the \`marts\` schema. Return ON
     "Which top products have the highest profit margin?",
   ];
 
-  const synthesisPrompt = `
+  if (!planCall.result) {
+    providerUsed = "deterministic-fallback";
+    modelUsed = "sql+pgvector-fallback";
+    answer = summarizeDeterministic(question, sqlResult, docs);
+  } else {
+    const synthesisPrompt = `
 You are the Executive Retail Analytics Copilot for a PostgreSQL Global Superstore Data Warehouse ($12.6M revenue, 51,290 order lines, 2011–2014).
 
 USER QUESTION: "${question}"
@@ -429,29 +464,30 @@ Return ONLY valid JSON:
 }
 `;
 
-  const synthCall = await generateWithFailover(synthesisPrompt);
-  allTraces.push(...synthCall.failoverTrace.map((t) => `[synth] ${t}`));
+    const synthCall = await generateWithFailover(synthesisPrompt);
+    allTraces.push(...synthCall.failoverTrace.map((t) => `[synth] ${t}`));
 
-  if (synthCall.result) {
-    providerUsed = synthCall.result.provider;
-    modelUsed = synthCall.result.model;
-    try {
-      const parsed = JSON.parse(stripJsonFences(synthCall.result.text)) as {
-        answer?: string;
-        followUps?: string[];
-      };
-      answer = parsed.answer || summarizeDeterministic(question, sqlResult, docs);
-      if (Array.isArray(parsed.followUps) && parsed.followUps.length > 0) {
-        followUps = parsed.followUps.slice(0, 3);
+    if (synthCall.result) {
+      providerUsed = synthCall.result.provider;
+      modelUsed = synthCall.result.model;
+      try {
+        const parsed = JSON.parse(stripJsonFences(synthCall.result.text)) as {
+          answer?: string;
+          followUps?: string[];
+        };
+        answer = parsed.answer || summarizeDeterministic(question, sqlResult, docs);
+        if (Array.isArray(parsed.followUps) && parsed.followUps.length > 0) {
+          followUps = parsed.followUps.slice(0, 3);
+        }
+      } catch {
+        // If provider returned clean plain text instead of JSON, use it directly
+        answer = synthCall.result.text || summarizeDeterministic(question, sqlResult, docs);
       }
-    } catch {
-      // If provider returned clean plain text instead of JSON, use it directly
-      answer = synthCall.result.text || summarizeDeterministic(question, sqlResult, docs);
+    } else {
+      providerUsed = "deterministic-fallback";
+      modelUsed = "sql+pgvector-fallback";
+      answer = summarizeDeterministic(question, sqlResult, docs);
     }
-  } else {
-    providerUsed = "deterministic-fallback";
-    modelUsed = "sql+pgvector-fallback";
-    answer = summarizeDeterministic(question, sqlResult, docs);
   }
 
   const finalRoute = providerUsed === "deterministic-fallback" ? "FALLBACK" : plan.route;
